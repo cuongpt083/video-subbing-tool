@@ -1,0 +1,36 @@
+# Environment
+tts_env/
+__pycache__/
+*.pyc
+
+# Hugging Face cache
+.cache/
+
+# Workspace
+dubbing_workspace/
+dubbing_workspace_gpu/
+dubbing_workspace_f5tts/
+dubbing_workspace_xtts/
+
+# Output
+video_dubbed*.mp4
+dubbed_voice*.mp3
+
+# Model files
+*.onnx
+*.onnx.json
+
+# Test files
+test*.mp3
+test*.wav
+test*.vtt
+
+# Environment secrets
+.env
+
+# Claude
+.claude/
+
+# OS
+.DS_Store
+Thumbs.db

@@ -1,94 +1,164 @@
-# Auto Dubbing - Tự động lồng tiếng video YouTube
+# Auto Dubbing YouTube (GPU local)
 
-Hệ thống tự động lồng tiếng video YouTube từ Tiếng Anh/Việt sử dụng nhiều engine TTS khác nhau.
+`auto_dubbing_gpu.py` tải video và phụ đề từ YouTube, dịch khi cần, sau đó lồng tiếng Việt và xuất video mới. Phiên bản hiện tại dùng **VieNeu-TTS v3 Turbo chạy local GPU** theo mặc định, với giọng nam `Phạm Tuyên`.
 
-## Các script
+Điểm quan trọng của pipeline này:
 
-### 1. `auto_dubbing.py` — Edge-TTS (Microsoft)
+- Ưu tiên phụ đề do kênh YouTube tự cung cấp.
+- Nếu chỉ có auto-caption, dùng **TTML** thay vì VTT để tránh các cue rolling/chồng lấn gây đọc lặp.
+- Không cần API TTS; VieNeu chạy trên GPU NVIDIA cục bộ.
 
-- **Engine**: Microsoft Edge TTS
-- **Giọng**: `vi-VN-NamMinhNeural` (nam) / `vi-VN-HoaiMyNeural` (nữ)
-- **Dịch**: GoogleTranslator (tự động)
-- **Đặc điểm**: Nhanh nhất, không cần GPU, không cần tải model
-- **Hạn chế**: Chất lượng giọng tổng hợp, phụ thuộc Internet
-- **Resume**: Hỗ trợ resume từ file `sub_*.mp3` đã có, retry 3 lần khi lỗi network
+## Yêu cầu
 
-### 2. `auto_dubbing_gpu.py` — Piper TTS (Local GPU/CPU)
+- Windows, Python 3.11 và GPU NVIDIA có CUDA.
+- `ffmpeg` và `yt-dlp` có trong `PATH`.
+- Khuyến nghị cài Node.js LTS để `yt-dlp` xử lý YouTube ổn định hơn.
+- Công cụ quản lý môi trường [`uv`](https://docs.astral.sh/uv/).
 
-- **Engine**: Piper TTS với model ONNX
-- **Model**: `vi_VN-25hours_single-low` (tiếng Việt)
-- **GPU**: Tự động dùng CUDA nếu có, fallback về CPU
-- **Đặc điểm**: Chạy local, không cần Internet sau khi tải model, riêng tư
-- **Hạn chế**: Chất lượng giọng cơ bản, model tiếng Việt giới hạn
-- **Batch merge**: Chia thành batch nhỏ để tránh lỗi command line quá dài (WinError 206)
+Kiểm tra nhanh:
 
-### 3. `auto_dubbing_f5tts.py` — F5-TTS Voice Cloning (GPU)
-
-- **Engine**: F5-TTS (Zero-shot voice cloning)
-- **Model**: `F5TTS_v1_Base` / `F5TTS_v1_Small`
-- **GPU**: Bắt buộc CUDA
-- **Đặc điểm**: Clone giọng từ video gốc, chất lượng cao nhất
-- **Hạn chế**: Chậm (diffusion model), cần GPU mạnh, tải model ~1.3GB
-- **ASR**: Tự động nhận dạng reference audio bằng Whisper (`openai/whisper-base`)
-- **Patch**: Load checkpoint trên CPU trước khi chuyển lên GPU để tránh lỗi paging file
-
-### 4. `auto_dubbing_xtts.py` — XTTS Voice Cloning (Legacy)
-
-- **Engine**: Coqui XTTS-v2
-- **Đặc điểm**: Phiên bản thử nghiệm trước đây, không còn được duy trì
-
-## Cách sử dụng
-
-### Yêu cầu
-
-- Python 3.11
-- `yt-dlp`, `ffmpeg` (có trong PATH)
-- `tts_env/` (virtual environment đã cài dependencies)
-
-### Chạy
-
-```bash
-# Edge-TTS (nhanh, không cần GPU)
-.\tts_env\Scripts\python.exe auto_dubbing.py [YouTube_URL]
-
-# Piper TTS (local, GPU/CPU)
-.\tts_env\Scripts\python.exe auto_dubbing_gpu.py [YouTube_URL]
-
-# F5-TTS voice cloning (GPU, chất lượng cao)
-.\tts_env\Scripts\python.exe auto_dubbing_f5tts.py [YouTube_URL]
+```powershell
+ffmpeg -version
+yt-dlp --version
+nvidia-smi
 ```
 
-### Cấu hình
+## Cài đặt lần đầu
 
-Mỗi script có phần `# CẤU HÌNH` ở đầu, có thể chỉnh sửa:
+Tại thư mục dự án, tạo môi trường riêng cho VieNeu:
 
-- `DEFAULT_URL`: URL YouTube mặc định
-- `WORK_DIR`: Thư mục làm việc
-- `VOICE` / `F5_MODEL`: Giọng / model TTS
-- `SPEAKER_REF_TEXT`: Text tham chiếu cho voice cloning (để trống để tự động nhận dạng)
-- `WHISPER_MODEL`: Model Whisper cho ASR (mặc định `openai/whisper-base`)
-- `NFE_STEP`: Số bước diffusion (mặc định 16, giảm xuống 8 để nhanh hơn)
-
-### Biến môi trường
-
-Tạo file `.env` trong thư mục script:
-
-```
-HF_TOKEN=hf_your_token_here
+```powershell
+uv venv .venv-vieneu --python python3.11
+uv pip install --python .\.venv-vieneu\Scripts\python.exe torch==2.8.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cu128
+uv pip install --python .\.venv-vieneu\Scripts\python.exe transformers==4.57.6 vieneu webvtt-py deep-translator
 ```
 
-Để tăng rate limit khi tải model từ Hugging Face.
+Lệnh đầu tiên sử dụng bản PyTorch CUDA. Không thay bằng bản PyTorch CPU nếu bạn muốn tổng hợp giọng trên GPU.
 
-## Luồng xử lý chung
+Lần chạy VieNeu đầu tiên có thể tải model về máy; các lần sau sẽ dùng cache cục bộ.
 
-1. **Tải assets**: Tải phụ đề (.vtt) và video (không âm thanh) từ YouTube bằng `yt-dlp`
-2. **Sinh giọng TTS**: Dịch (nếu cần) và tạo file audio cho từng câu phụ đề
-3. **Ghép audio**: Căn chỉnh timing, thêm khoảng lặng, nối các file bằng `ffmpeg`
-4. **Ghép video**: Ghép audio lồng tiếng vào video gốc
+## Chạy nhanh
 
-## Xử lý lỗi
+Chạy bằng launcher đi kèm để luôn dùng đúng môi trường VieNeu:
 
-- **Network error (Edge-TTS)**: Tự động retry 3 lần với exponential backoff, resume từ file đã có
-- **Paging file (F5-TTS)**: Load checkpoint trên CPU trước, chuyển lên GPU sau
-- **Command line too long (Piper)**: Chia batch merge, mỗi batch tối đa 80 files
-- **Missing phoneme (Piper)**: Lọc bỏ số/dấu câu trước khi gửi cho Piper, skip câu lỗi
+```powershell
+.\run_vieneu.bat "https://www.youtube.com/watch?v=VIDEO_ID"
+```
+
+Video hoàn chỉnh được tạo ở:
+
+```text
+video_dubbed_gpu_output.mp4
+```
+
+Thư mục làm việc tạm/thành phần trung gian là `dubbing_workspace_gpu`.
+
+## Chọn giọng và phong cách đọc
+
+Mặc định là giọng nam `Phạm Tuyên` với phong cách `tu_nhien`:
+
+```powershell
+.\run_vieneu.bat "https://www.youtube.com/watch?v=VIDEO_ID"
+```
+
+Có thể chỉ định lại giọng và phong cách:
+
+```powershell
+.\run_vieneu.bat --vieneu-voice "Phạm Tuyên" --vieneu-style tin_tuc "https://www.youtube.com/watch?v=VIDEO_ID"
+```
+
+Các phong cách hỗ trợ: `tu_nhien`, `tin_tuc`, `doc_truyen`.
+
+Để quay về engine Piper cũ (nếu môi trường/model Piper đã được cài), dùng:
+
+```powershell
+.\run_vieneu.bat --tts-engine piper "https://www.youtube.com/watch?v=VIDEO_ID"
+```
+
+## Phụ đề YouTube và cue chồng lấn
+
+Script thử tải theo thứ tự sau:
+
+1. Phụ đề thường (manual) tiếng Việt, rồi tiếng Anh — định dạng VTT.
+2. Nếu không có manual subtitle, auto-caption tiếng Việt/Anh — định dạng TTML.
+
+TTML giữ từng cue lời thoại theo thời gian thực và tránh các cue rolling/repeated thường gặp trong auto VTT. Các file `subtitle.auto*.vtt` cũ không được dùng làm nguồn đầu vào nữa.
+
+Nếu cần tải lại subtitle sau khi pipeline bị dừng, hãy xoá các file subtitle trong `dubbing_workspace_gpu` rồi chạy lại.
+
+## An toàn dung lượng khi ghép audio
+
+Audio trung gian là WAV PCM nên không nén. Pipeline ghép tối đa 80 cue mỗi batch để không vượt giới hạn command line của Windows.
+
+Mỗi batch hiện có hai lớp bảo vệ:
+
+- Timeline bắt đầu tại cue đầu tiên của batch, không thêm lại khoảng lặng từ đầu video.
+- FFmpeg có giới hạn thời lượng đầu ra theo phạm vi timing của batch cộng 2 giây. Đây là van an toàn cho `anullsrc`, vốn là nguồn im lặng vô hạn nếu không được giới hạn.
+
+Nếu gặp `No space left on device`, dừng script, kiểm tra file lớn nhất trong `dubbing_workspace_gpu`, rồi xoá riêng batch lỗi. Nếu xoá bằng File Explorer, hãy làm trống Recycle Bin để dung lượng thực sự được giải phóng.
+
+## Chạy lại sau khi bị gián đoạn
+
+Video và subtitle trong `dubbing_workspace_gpu` được tái sử dụng, nên thường không cần tải lại từ YouTube.
+
+Tuy nhiên, **script chưa hỗ trợ resume TTS an toàn**: VieNeu sẽ tạo lại các file `sub_*.wav` khi chạy lại để tránh dùng nhầm audio cũ thuộc subtitle, giọng hoặc style khác. Các file `batch_*.wav` chỉ là trung gian và không phải checkpoint đáng tin cậy.
+
+Sau khi đã xoá batch lỗi, chạy lại bằng lệnh thông thường:
+
+```powershell
+.\run_vieneu.bat "https://www.youtube.com/watch?v=VIDEO_ID"
+```
+
+## Cookie YouTube (tuỳ chọn)
+
+Với video công khai, hãy thử chạy không dùng cookie trước. Khi YouTube giới hạn tải phụ đề (ví dụ HTTP 429), dùng file cookie Netscape `.txt` đã export từ trình duyệt:
+
+```powershell
+.\run_vieneu.bat --cookies ".\www.youtube.com_cookies.txt" "https://www.youtube.com/watch?v=VIDEO_ID"
+```
+
+Không đưa file cookie vào Git hoặc chia sẻ nó: cookie có thể chứa phiên đăng nhập. Mẫu `*_cookies.txt` đã được bỏ qua trong `.gitignore`.
+
+Có thể đọc cookie trực tiếp từ trình duyệt bằng `--cookies-from-browser edge`, nhưng trên Windows việc giải mã DPAPI đôi khi lỗi. Khi gặp lỗi đó, dùng `--cookies FILE` như ví dụ trên. Hai tuỳ chọn này không thể dùng cùng lúc.
+
+Script cũng thêm khoảng nghỉ và retry khi tải subtitle; nếu vẫn bị HTTP 429, chờ một lúc rồi thử lại, hoặc kiểm tra cookie còn hiệu lực.
+
+## Các tuỳ chọn thường dùng
+
+```powershell
+# Xem toàn bộ tham số
+.\run_vieneu.bat --help
+
+# Dùng cookie file và phong cách đọc tự nhiên
+.\run_vieneu.bat --cookies ".\www.youtube.com_cookies.txt" --vieneu-style tu_nhien "https://www.youtube.com/watch?v=VIDEO_ID"
+
+```
+
+## Khắc phục lỗi phổ biến
+
+| Triệu chứng | Cách xử lý |
+| --- | --- |
+| `No supported JavaScript runtime` | Cài Node.js LTS và bảo đảm `node` nằm trong `PATH`, sau đó chạy lại. |
+| `HTTP Error 429: Too Many Requests` | Chờ rồi thử lại; nếu cần, dùng `--cookies` với file cookie Netscape còn hiệu lực. |
+| `Failed to decrypt with DPAPI` | Không dùng `--cookies-from-browser`; export cookie `.txt` rồi dùng `--cookies FILE`. |
+| Không có subtitle manual | Đây là bình thường: script tự chuyển sang auto-caption TTML. |
+| `VieNeu` không được tìm thấy | Chạy bằng `run_vieneu.bat` hoặc cài lại các package vào `.venv-vieneu`. |
+| VieNeu không dùng GPU | Kiểm tra `nvidia-smi` và chắc rằng đã cài `torch`/`torchaudio` từ index CUDA ở phần cài đặt. |
+| `No space left on device` khi tạo `batch_*.wav` | Dừng script, xoá batch lỗi và kiểm tra Recycle Bin. Phiên bản hiện tại đã đặt giới hạn thời lượng an toàn cho mỗi batch. |
+
+## Kiểm tra sau khi thay đổi mã
+
+```powershell
+python -m unittest discover -s tests -v
+python -m py_compile .\auto_dubbing_gpu.py
+.\run_vieneu.bat --help
+```
+
+## Các file liên quan
+
+| File | Mục đích |
+| --- | --- |
+| `auto_dubbing_gpu.py` | Pipeline chính: tải video/subtitle, VieNeu/Piper TTS và ghép video. |
+| `run_vieneu.bat` | Launcher Windows dùng `.venv-vieneu`. |
+| `requirements-vieneu.txt` | Danh sách dependency của môi trường VieNeu. |
+| `tests/test_auto_dubbing_gpu.py` | Test parser TTML, tải subtitle, chọn TTS engine và giới hạn thời lượng batch. |
